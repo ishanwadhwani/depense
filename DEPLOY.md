@@ -1,11 +1,13 @@
 # Deploying Depense
 
-Everything runs on free plans with no end date:
+Everything runs on free plans with no end date. Both Vercel projects are in
+the "ishan's projects" account, connected to the GitHub repository.
+
 
 | Part | Where | Vercel project |
 |---|---|---|
-| Website (Next.js) | Vercel, https://depense-eight.vercel.app | `depense` |
-| API (Express) | Vercel, https://depense-api.vercel.app | `depense-api` |
+| Website (Next.js) | Vercel, https://depense-chi.vercel.app | `depense` |
+| API (Express) | Vercel, https://depense-api-phi.vercel.app | `depense-api` |
 | Database (PostgreSQL) | Prisma Postgres, or Supabase | |
 
 The browser only ever talks to the website. `frontend/middleware.ts` passes every
@@ -29,7 +31,7 @@ environment.
 | `DATABASE_URL` | Pooled connection string: host `pooled.db.prisma.io`, ending in `&pgbouncer=true` |
 | `JWT_SECRET` | Long random string. Changing it logs everyone out. |
 | `PROXY_SECRET` | Long random string, the same value as on `depense` |
-| `ALLOWED_ORIGINS` | The website address: `https://depense-eight.vercel.app` |
+| `ALLOWED_ORIGINS` | The website address: `https://depense-chi.vercel.app` |
 
 Do not set `NODE_ENV` here. On Vercel it would stop the install from adding the
 build tools that `prisma generate` needs. The login cookie is HTTPS-only on
@@ -39,7 +41,7 @@ Vercel anyway (the code checks `VERCEL=1`, which Vercel sets).
 
 | Name | Value |
 |---|---|
-| `BACKEND_URL` | The API address: `https://depense-api.vercel.app` |
+| `BACKEND_URL` | The API address: `https://depense-api-phi.vercel.app` |
 | `PROXY_SECRET` | The same value as on `depense-api` |
 
 To make a random value: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
@@ -86,7 +88,7 @@ when nobody uses it and wakes up by itself on the next request.
 6. Put the API next to the database: set `regions` in `backend/vercel.json`
    to the same area as the database, for example Singapore (`sin1`) or
    Mumbai (`bom1`).
-7. Deploy the API again: `vercel deploy --prod` in the backend folder.
+7. Deploy the API again (see section 3).
 
 ### Option B: Supabase
 
@@ -107,31 +109,25 @@ click.
 
 ### Check that it works
 
-Open https://depense-eight.vercel.app, sign up and create a group. If something fails, look at the
+Open https://depense-chi.vercel.app, sign up and create a group. If something fails, look at the
 API logs: Vercel > `depense-api` > Logs, or `vercel logs` in the backend folder.
 
 ## 3. Deploying changes
 
-From the command line, inside `backend` or `frontend`. The API needs Vercel
-CLI 47.0.5 or newer (`npm i -g vercel@latest`; your global copy is 46):
+Both projects deploy from GitHub. Each one builds only its own folder
+(Root Directory `backend` or `frontend`), and the Production Branch is `main`.
 
-```powershell
-vercel deploy --prod
-```
+- Merge `dev` into `main` through a pull request, so CI runs first. When it
+  lands on `main`, both projects go live.
+- Pushes to other branches build preview copies that only you can open. They
+  have no environment variables, so their API calls do not work. Use them to
+  check the build and the pages.
+- After changing an environment variable, open the project in Vercel, go to
+  Deployments, and choose Redeploy on the latest production deployment.
 
-To deploy automatically on every push instead:
-
-1. Add GitHub as a login method for your Vercel account first (Account
-   Settings > Authentication > Login Connections). Without it, Vercel cannot
-   link the repository.
-2. Connect the repository in each project (Settings > Git) and set:
-
-   - Root Directory: `backend` for `depense-api`, `frontend` for `depense`
-   - Production Branch: `main`
-
-Pushes to `main` then go live, and pushes to other branches get preview links
-that only you can open. Merge `dev` into `main` through a pull request so CI
-runs first.
+Deploy from GitHub rather than with `vercel deploy` from the repo root. A CLI
+upload from the root would include local files that are not in Git, such as
+`database/backups`, which holds real user data.
 
 ## 4. Limits to keep in mind
 
