@@ -15,9 +15,8 @@ secret, so nobody can call it directly and get around the login limits.
 
 ## 1. Environment variables
 
-Already set: `JWT_SECRET`, `PROXY_SECRET` and `ALLOWED_ORIGINS` on
-`depense-api`, and `BACKEND_URL` and `PROXY_SECRET` on `depense`. Only
-`DATABASE_URL` is missing until you create the database.
+All of these are set. The database is Prisma Postgres in Singapore, and the
+API runs in Vercel's Singapore region (`sin1`, set in `backend/vercel.json`).
 
 Set these in Vercel (Project > Settings > Environment Variables, or
 `vercel env add NAME production` inside the folder). Use the Production
@@ -27,7 +26,7 @@ environment.
 
 | Name | Value |
 |---|---|
-| `DATABASE_URL` | Pooled connection string from your database (step 2) |
+| `DATABASE_URL` | Pooled connection string: host `pooled.db.prisma.io`, ending in `&pgbouncer=true` |
 | `JWT_SECRET` | Long random string. Changing it logs everyone out. |
 | `PROXY_SECRET` | Long random string, the same value as on `depense` |
 | `ALLOWED_ORIGINS` | The website address: `https://depense-eight.vercel.app` |
@@ -59,19 +58,24 @@ when nobody uses it and wakes up by itself on the next request.
    Pick the region closest to your users. For India, choose Mumbai if it is
    listed, otherwise Singapore.
 3. Open the database and choose **Connect**. Generate a connection string.
-   If it shows two strings, the **pooled** one goes into Vercel and the
-   **direct** one is for migrations (step 4). If it shows only one, use it for
-   both. Keep it private: it contains the password.
+   It uses the host `db.prisma.io`: that is the **direct** string, for
+   migrations. The **pooled** string for Vercel is the same with the host
+   changed to `pooled.db.prisma.io` and `&pgbouncer=true` added at the end.
+   Keep both private: they contain the password.
 4. Create the tables. In PowerShell, from the `backend` folder:
 
    ```powershell
-   $env:DATABASE_URL = "<direct connection string>"
+   $env:DATABASE_URL = "<direct connection string>&connect_timeout=60"
+   $env:PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK = "1"
    pnpm prisma migrate deploy
-   Remove-Item Env:DATABASE_URL
+   Remove-Item Env:DATABASE_URL, Env:PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK
    ```
 
-   It should list the migrations it applied. Do not run the seed script here:
-   it adds sample data.
+   It should list the migrations it applied. The longer timeout helps when the
+   connection is slow. Turning the lock off avoids a hang when an earlier
+   attempt dropped while holding it; only do that when nobody else is
+   migrating at the same time. Do not run the seed script here: it adds
+   sample data.
 5. In the backend folder, add the pooled string to Vercel:
 
    ```powershell
@@ -79,9 +83,9 @@ when nobody uses it and wakes up by itself on the next request.
    ```
 
    Paste the string when it asks.
-6. Put the API next to the database: Vercel > `depense-api` > Settings >
-   Functions > Function Region. Choose the same area as the database, for
-   example Mumbai (`bom1`) or Singapore (`sin1`).
+6. Put the API next to the database: set `regions` in `backend/vercel.json`
+   to the same area as the database, for example Singapore (`sin1`) or
+   Mumbai (`bom1`).
 7. Deploy the API again: `vercel deploy --prod` in the backend folder.
 
 ### Option B: Supabase
@@ -98,8 +102,8 @@ click.
      Make sure it ends with `?pgbouncer=true&connection_limit=1`.
    - **Session pooler or direct** (port 5432): use this for migrations only.
 4. Run the migrations with the port 5432 string, exactly as in step 4 above.
-5. Add the port 6543 string to Vercel as `DATABASE_URL`, set the Function
-   Region to Mumbai (`bom1`), and deploy the API again.
+5. Add the port 6543 string to Vercel as `DATABASE_URL`, set `regions` in
+   `backend/vercel.json` to Mumbai (`bom1`), and deploy the API again.
 
 ### Check that it works
 
