@@ -1,111 +1,135 @@
 "use client";
 
+import { Suspense, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { useRouter } from "next/navigation";
-import Link from "next/Link";
+import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { FiLock, FiMail, FiUser } from "react-icons/fi";
 
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ToastProvider";
+import AuthShell, { PasswordToggle } from "@/components/auth/AuthShell";
+import Input from "@/components/ui/Input";
+import Button from "@/components/ui/Button";
+import { Notice } from "@/components/ui/Misc";
+import { safeNext } from "@/components/ProtectedRoute";
+import { api, errorMessage } from "@/utils/api";
+import type { User } from "@/utils/types";
 
-type SignupFormInputs = {
-  name: string;
-  email: string;
-  password: string;
-};
+type SignupFormInputs = { name: string; email: string; password: string };
 
 export default function SignupPage() {
+  return (
+    <Suspense>
+      <SignupForm />
+    </Suspense>
+  );
+}
+
+function SignupForm() {
   const router = useRouter();
+  const params = useSearchParams();
   const toast = useToast();
+  const { login, isLoggedIn, isReady } = useAuth();
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const next = safeNext(params.get("next"));
 
   const {
     register,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isSubmitting },
   } = useForm<SignupFormInputs>();
-  const { login } = useAuth();
+
+  useEffect(() => {
+    if (isReady && isLoggedIn) router.replace(next);
+  }, [isReady, isLoggedIn, next, router]);
 
   const onSubmit = async (data: SignupFormInputs) => {
+    setServerError(null);
     try {
-      const res = await fetch("http://localhost:4000/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+      const result = await api.post<{ user: User }>("/auth/signup", {
+        ...data,
+        name: data.name.trim(),
       });
-
-      const result = await res.json();
-
-      if (!res.ok) {
-        throw new Error(result.error || "Signup failed");
-      }
-      login(result.token, result.user);
-      toast.push({
-        type: "success",
-        title: "Success",
-        message: "Account created 🎉",
-      });
-      router.replace("/expenses");
-    } catch (error) {
-      console.error(error);
-      toast.push({
-        type: "error",
-        title: "Error",
-        message: "Signup failed. Try again later.",
-      });
+      await login(result.user);
+      toast.success("Your account is ready. Start by creating a group.");
+      router.replace(next);
+    } catch (err) {
+      setServerError(errorMessage(err, "Could not create your account. Please try again."));
     }
   };
 
   return (
-    <div className="flex justify-center items-center h-screen">
-      <div className="bg-white/60 shadow-md rounded-lg p-8 w-96">
-        <h1 className="text-2xl font-bold mb-4">Signup</h1>
-
-        <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
-          <input
-            type="text"
-            placeholder="Name"
-            {...register("name", { required: "Name is required" })}
-            className="border p-2 rounded"
-          />
-          {errors.name && (
-            <p className="text-red-500 text-sm">{errors.name.message}</p>
-          )}
-
-          <input
-            type="email"
-            placeholder="Email"
-            {...register("email", { required: "Email is required" })}
-            className="border p-2 rounded"
-          />
-          {errors.email && (
-            <p className="text-red-500 text-sm">{errors.email.message}</p>
-          )}
-
-          <input
-            type="password"
-            placeholder="password"
-            {...register("password", {
-              required: "Password is required",
-              minLength: { value: 8, message: "Min 8 characters required" },
-            })}
-            className="border p-2 rounded"
-          />
-          {errors.password && (
-            <p className="text-red-500 text-sm">{errors.password.message}</p>
-          )}
-          <button
-            type="submit"
-            className="bg-blue-600 text-white py-2 rounded hover:bg-blue-700"
-          >
-            Signup
-          </button>
-        </form>
-        <p className="text-sm mt-4">
+    <AuthShell
+      title="Create your account"
+      subtitle="Free while Depense is in beta. No card needed."
+      footer={
+        <>
           Already have an account?{" "}
-          <Link href="/auth/login" className="text-blue-600 hover:underline">
-            Login
+          <Link href={`/auth/login${next !== "/groups" ? `?next=${encodeURIComponent(next)}` : ""}`} className="link">
+            Log in
           </Link>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        {serverError && <Notice tone="error">{serverError}</Notice>}
+        <Input
+          label="Name"
+          autoComplete="name"
+          placeholder="What your friends call you"
+          icon={<FiUser />}
+          error={errors.name?.message}
+          {...register("name", {
+            required: "Please enter your name",
+            validate: (v) => v.trim().length > 0 || "Please enter your name",
+            maxLength: { value: 100, message: "Please keep your name under 100 characters" },
+          })}
+        />
+        <Input
+          label="Email"
+          type="email"
+          autoComplete="email"
+          inputMode="email"
+          placeholder="you@example.com"
+          icon={<FiMail />}
+          hint="Friends will use this email to add you to their groups."
+          error={errors.email?.message}
+          {...register("email", {
+            required: "Please enter your email",
+            pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: "Please enter a valid email address" },
+          })}
+        />
+        <Input
+          label="Password"
+          type={showPassword ? "text" : "password"}
+          autoComplete="new-password"
+          placeholder="At least 8 characters"
+          icon={<FiLock />}
+          trailing={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword((s) => !s)} />}
+          error={errors.password?.message}
+          {...register("password", {
+            required: "Please choose a password",
+            minLength: { value: 8, message: "Use at least 8 characters" },
+            maxLength: { value: 128, message: "Please keep it under 128 characters" },
+          })}
+        />
+        <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+          {isSubmitting ? "Creating your account" : "Create account"}
+        </Button>
+        <p className="text-center text-xs leading-5 text-subtle">
+          By signing up you agree to the{" "}
+          <Link href="/terms" className="underline underline-offset-2 hover:text-fg">
+            terms
+          </Link>{" "}
+          and{" "}
+          <Link href="/privacy" className="underline underline-offset-2 hover:text-fg">
+            privacy policy
+          </Link>
+          .
         </p>
-      </div>
-    </div>
+      </form>
+    </AuthShell>
   );
 }

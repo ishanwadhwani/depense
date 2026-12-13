@@ -1,46 +1,79 @@
 import { Router } from "express";
-import { PrismaClient } from "@prisma/client";
 import { authMiddleware, AuthRequest } from "../middleware/authMiddleware";
+import {
+  publicUserSelect,
+  isGroupMember,
+  isNonEmptyText,
+  dailyGroupTxCount,
+  DAILY_GROUP_TX_LIMIT,
+  dailyLimitMessage,
+} from "../lib/security";
+import { prisma, parseAmountToPaise, fromPaise } from "../lib/prisma";
+import { computeSettlements } from "../lib/settlements";
+import {
+  MAX_GROUP_MEMBERS,
+  groupNetBalances,
+  removeMemberFromGroup,
+  deleteGroupCompletely,
+  formatRupees,
+} from "../lib/groups";
 
 const router = Router();
-const prisma = new PrismaClient();
 
-/**
- * Helper: rounding to 2 decimals
- */
-function round2(v: number) {
-  return Math.round(v * 100) / 100;
-}
+/** Users that can be added to groups (not deleted accounts). */
+const activeUser = { deletedAt: null };
+
+/** Explains why someone cannot leave or be removed yet. */
+const unsettledMessage = (who: "you" | "they", paise: number) => {
+  const amount = formatRupees(paise);
+  if (who === "you") {
+    return paise < 0
+      ? `You still owe ${amount} in this group. Settle up first, then you can leave.`
+      : `You are still owed ${amount} in this group. Once that is paid back, you can leave.`;
+  }
+  return paise < 0
+    ? `This member still owes ${amount}. They can be removed once they are settled.`
+    : `This member is still owed ${amount}. They can be removed once they are settled.`;
+};
+
+/* ------------------------------ Create / list ------------------------------ */
 
 router.post("/", authMiddleware, async (req: AuthRequest, res) => {
   try {
-    const { name, members } = req.body;
+    const { name, members } = req.body ?? {};
 
-    if (!name) {
-      return res.status(400).json({ error: "Name is required" });
+    if (!isNonEmptyText(name, 100)) {
+      return res
+        .status(400)
+        .json({ error: "Group name must be 1 to 100 characters" });
     }
 
     const memberIds: string[] = Array.isArray(members)
-      ? members.filter(Boolean)
+      ? members.filter((m: unknown): m is string => typeof m === "string" && !!m)
       : [];
 
     const creatorId = req.user!.userId;
-    if (!memberIds.includes(creatorId)) {
-      memberIds.unshift(creatorId);
-    }
+    if (!memberIds.includes(creatorId)) memberIds.unshift(creatorId);
 
     const uniqueMemberIds = Array.from(new Set(memberIds));
+    if (uniqueMemberIds.length > MAX_GROUP_MEMBERS) {
+      return res.status(400).json({
+        error: "A group can have at most " + MAX_GROUP_MEMBERS + " members",
+      });
+    }
+    const existing = await prisma.user.count({
+      where: { id: { in: uniqueMemberIds }, ...activeUser },
+    });
+    if (existing !== uniqueMemberIds.length) {
+      return res.status(400).json({ error: "One or more members do not exist" });
+    }
 
     const group = await prisma.group.create({
       data: {
-        name,
-        members: {
-          create: uniqueMemberIds.map((userId) => ({ userId })),
-        },
+        name: name.trim(),
+        members: { create: uniqueMemberIds.map((userId) => ({ userId })) },
       },
-      include: {
-        members: { include: { user: true } },
-      },
+      include: { members: { include: { user: { select: publicUserSelect } } } },
     });
 
     res.status(201).json(group);
@@ -50,39 +83,81 @@ router.post("/", authMiddleware, async (req: AuthRequest, res) => {
   }
 });
 
-// group details including members (with user info) and expenses
+/**
+ * GET /groups: my groups, each with its members, my net balance (rupees,
+ * positive = I get money back) and when something last happened in it.
+ */
 router.get("/", authMiddleware, async (req: AuthRequest, res) => {
-  const groups = await prisma.group.findMany({
-    where: {
-      members: {
-        some: { userId: req.user!.userId },
-      },
-    },
-    include: { members: true },
-  });
+  try {
+    const userId = req.user!.userId;
+    const groups = await prisma.group.findMany({
+      where: { members: { some: { userId } } },
+      include: { members: { include: { user: { select: publicUserSelect } } } },
+    });
 
-  res.json(groups);
+    const groupIds = groups.map((g) => g.id);
+    const expenses = await prisma.expense.findMany({
+      where: { groupId: { in: groupIds } },
+      select: {
+        groupId: true,
+        paidById: true,
+        amountPaise: true,
+        createdAt: true,
+        expenseShare: { select: { userId: true, amountPaise: true } },
+      },
+    });
+
+    const myBalance: Record<string, number> = {};
+    const lastActivity: Record<string, Date> = {};
+    for (const e of expenses) {
+      const gid = e.groupId!;
+      let delta = e.paidById === userId ? e.amountPaise : 0;
+      for (const s of e.expenseShare) if (s.userId === userId) delta -= s.amountPaise;
+      myBalance[gid] = (myBalance[gid] || 0) + delta;
+      if (!lastActivity[gid] || e.createdAt > lastActivity[gid]) lastActivity[gid] = e.createdAt;
+    }
+
+    const result = groups.map((g) => ({
+      ...g,
+      myBalance: fromPaise(myBalance[g.id] || 0),
+      lastActivityAt: lastActivity[g.id] ?? null,
+    }));
+    // Most recently active first; groups with no entries yet go last
+    result.sort(
+      (a, b) => (b.lastActivityAt?.getTime() ?? 0) - (a.lastActivityAt?.getTime() ?? 0)
+    );
+    res.json(result);
+  } catch (err) {
+    console.error("GET /groups error:", err);
+    res.status(500).json({ error: "Failed to fetch groups" });
+  }
 });
 
-router.get("/:id", authMiddleware, async (req, res) => {
+/* --------------------------------- Read ---------------------------------- */
+
+router.get("/:id", authMiddleware, async (req: AuthRequest, res) => {
   try {
     const { id } = req.params;
+
+    // 404 (not 403) so non-members cannot even confirm the group exists
+    if (!(await isGroupMember(prisma, id, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
 
     const group = await prisma.group.findUnique({
       where: { id },
       include: {
-        members: { include: { user: true } },
+        members: { include: { user: { select: publicUserSelect } } },
         expenses: {
           include: {
-            paidBy: true,
-            expenseShare: { include: { user: true } },
+            paidBy: { select: publicUserSelect },
+            expenseShare: { include: { user: { select: publicUserSelect } } },
           },
         },
       },
     });
 
     if (!group) return res.status(404).json({ error: "Group not found" });
-
     res.json(group);
   } catch (err) {
     console.error("GET /groups/:id error:", err);
@@ -90,656 +165,301 @@ router.get("/:id", authMiddleware, async (req, res) => {
   }
 });
 
-/**
- * GET /groups/:groupId
- * return basic group info + members (with user)
- */
-router.get("/:groupId", authMiddleware, async (req: AuthRequest, res) => {
+router.get("/:groupId/expenses", authMiddleware, async (req: AuthRequest, res) => {
   try {
     const { groupId } = req.params;
 
-    const group = await prisma.group.findUnique({
-      where: { id: groupId },
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+
+    const expenses = await prisma.expense.findMany({
+      where: { groupId },
       include: {
-        members: { include: { user: true } },
+        paidBy: { select: publicUserSelect },
+        expenseShare: { include: { user: { select: publicUserSelect } } },
       },
+      orderBy: { createdAt: "desc" },
     });
 
-    if (!group) return res.status(404).json({ error: "Group not found" });
-
-    return res.json({
-      id: group.id,
-      name: group.name,
-      members: group.members.map((m) => ({
-        id: m.id,
-        userId: m.userId,
-        user: m.user
-          ? { id: m.user.id, name: m.user.name, email: m.user.email }
-          : null,
-      })),
-    });
+    return res.json(expenses);
   } catch (err) {
-    console.error("GET /groups/:groupId error:", err);
-    return res.status(500).json({ error: "Failed to fetch group" });
+    console.error("GET group expenses error:", err);
+    return res.status(500).json({ error: "Failed to fetch group expenses" });
   }
 });
 
 /**
- * GET /groups/:groupId/expenses
- * Return all expenses for this group (including isPayment flag and shares, paidBy)
- */
-router.get(
-  "/:groupId/expenses",
-  authMiddleware,
-  async (req: AuthRequest, res) => {
-    try {
-      const { groupId } = req.params;
-
-      const expenses = await prisma.expense.findMany({
-        where: { groupId },
-        include: {
-          paidBy: true,
-          expenseShare: { include: { user: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      });
-
-      return res.json(expenses);
-    } catch (err) {
-      console.error("GET group expenses error:", err);
-      return res.status(500).json({ error: "Failed to fetch group expenses" });
-    }
-  }
-);
-
-/**
  * GET /groups/:groupId/settlements
- * - balances (net per member)
- * - settlementsRaw (pairwise net debts - after applying payments)
- * - settlementsSimplified (greedy pairing from balances)
+ * - balances: net per member
+ * - settlementsRaw: pairwise debts after recorded payments
+ * - settlementsSimplified: fewest transfers that settle everyone
  */
-// router.get(
-//   "/:groupId/settlements",
-//   authMiddleware,
-//   async (req: AuthRequest, res) => {
-//     try {
-//       const { groupId } = req.params;
+router.get("/:groupId/settlements", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
 
-//       const group = await prisma.group.findUnique({
-//         where: { id: groupId },
-//         include: {
-//           members: { include: { user: true } },
-//           expenses: {
-//             where: { isPayment: false },
-//             include: {
-//               paidBy: true,
-//               expenseShare: { include: { user: true } },
-//             },
-//           },
-//         },
-//       });
-
-//       if (!group) return res.status(404).json({ error: "Group not found" });
-
-//       // 1) compute balances from ALL expenses (payments + normal)
-//       const balancesMap: Record<string, number> = {};
-//       for (const m of group.members) balancesMap[m.userId] = 0;
-
-//       for (const exp of group.expenses) {
-//         balancesMap[exp.paidById] = round2(
-//           (balancesMap[exp.paidById] || 0) + Number(exp.amount)
-//         );
-//         for (const s of exp.expenseShare) {
-//           balancesMap[s.userId] = round2(
-//             (balancesMap[s.userId] || 0) - Number(s.amount)
-//           );
-//         }
-//       }
-
-//       const balances = group.members.map((m) => ({
-//         userId: m.userId,
-//         name: m.user?.name ?? null,
-//         balance: round2(balancesMap[m.userId] || 0),
-//       }));
-
-//       // 2) build pairAgg from NORMAL expenses only (isPayment == false)
-//       const pairAgg: Record<string, Record<string, number>> = {};
-//       for (const exp of group.expenses) {
-//         if (exp.isPayment) continue; // only normal expenses here
-//         const toId = exp.paidById;
-//         for (const s of exp.expenseShare) {
-//           const fromId = s.userId;
-//           if (fromId === toId) continue;
-//           pairAgg[toId] = pairAgg[toId] || {};
-//           pairAgg[toId][fromId] = round2(
-//             (pairAgg[toId][fromId] || 0) + Number(s.amount)
-//           );
-//         }
-//       }
-
-//       // 3) apply payments (isPayment === true) as REDUCTIONS to pairAgg
-//       //    If we created payment with paidBy = payer and expenseShare.userId = receiver,
-//       //    then we reduce pairAgg[receiver][payer] by the paid amount.
-//       for (const exp of group.expenses) {
-//         if (!exp.isPayment) continue;
-//         const payer = exp.paidById;
-//         for (const s of exp.expenseShare) {
-//           const receiver = s.userId;
-//           pairAgg[receiver] = pairAgg[receiver] || {};
-//           pairAgg[receiver][payer] = round2(
-//             (pairAgg[receiver][payer] || 0) - Number(s.amount)
-//           );
-//         }
-//       }
-
-//       // 4) normalize pairAgg into settlementsRaw (one entry per positive net only)
-//       const membersIds = group.members.map((m) => m.userId);
-//       const settlementsRaw: {
-//         fromId: string;
-//         fromName?: string | null;
-//         toId: string;
-//         toName?: string | null;
-//         amount: number;
-//       }[] = [];
-
-//       // Turn pairAgg into net entries: for each unordered pair compute net = pairAgg[A][B] - pairAgg[B][A]
-//       for (let i = 0; i < membersIds.length; i++) {
-//         for (let j = i + 1; j < membersIds.length; j++) {
-//           const A = membersIds[i];
-//           const B = membersIds[j];
-//           const aToB = pairAgg[A]?.[B] || 0;
-//           const bToA = pairAgg[B]?.[A] || 0;
-//           const net = round2(aToB - bToA);
-//           if (net > 0.009) {
-//             // B owes A net
-//             const toMember = group.members.find((m) => m.userId === A);
-//             const fromMember = group.members.find((m) => m.userId === B);
-//             settlementsRaw.push({
-//               fromId: B,
-//               fromName: fromMember?.user?.name ?? null,
-//               toId: A,
-//               toName: toMember?.user?.name ?? null,
-//               amount: net,
-//             });
-//           } else if (net < -0.009) {
-//             // A owes B -net
-//             const toMember = group.members.find((m) => m.userId === B);
-//             const fromMember = group.members.find((m) => m.userId === A);
-//             settlementsRaw.push({
-//               fromId: A,
-//               fromName: fromMember?.user?.name ?? null,
-//               toId: B,
-//               toName: toMember?.user?.name ?? null,
-//               amount: Math.abs(net),
-//             });
-//           }
-//         }
-//       }
-
-//       // 5) simplified settlements (greedy)
-//       const creditors: { id: string; name?: string | null; amount: number }[] =
-//         [];
-//       const debtors: { id: string; name?: string | null; amount: number }[] =
-//         [];
-
-//       for (const m of group.members) {
-//         const bal = round2(balancesMap[m.userId] || 0);
-//         if (Math.abs(bal) < 0.01) continue;
-//         if (bal > 0)
-//           creditors.push({
-//             id: m.userId,
-//             name: m.user?.name ?? null,
-//             amount: bal,
-//           });
-//         if (bal < 0)
-//           debtors.push({
-//             id: m.userId,
-//             name: m.user?.name ?? null,
-//             amount: -bal,
-//           });
-//       }
-
-//       const settlementsSimplified: {
-//         fromId: string;
-//         fromName?: string | null;
-//         toId: string;
-//         toName?: string | null;
-//         amount: number;
-//       }[] = [];
-
-//       let d = 0,
-//         c = 0;
-//       while (d < debtors.length && c < creditors.length) {
-//         const debtor = debtors[d];
-//         const creditor = creditors[c];
-//         const amt = round2(Math.min(debtor.amount, creditor.amount));
-//         if (amt >= 0.01) {
-//           settlementsSimplified.push({
-//             fromId: debtor.id,
-//             fromName: debtor.name ?? null,
-//             toId: creditor.id,
-//             toName: creditor.name ?? null,
-//             amount: amt,
-//           });
-//         }
-//         debtor.amount = round2(debtor.amount - amt);
-//         creditor.amount = round2(creditor.amount - amt);
-//         if (debtor.amount <= 0.009) d++;
-//         if (creditor.amount <= 0.009) c++;
-//       }
-
-//       return res.json({
-//         group: group.name,
-//         balances,
-//         settlementsRaw,
-//         settlementsSimplified,
-//       });
-//     } catch (err) {
-//       console.error("Error calculating settlements:", err);
-//       return res
-//         .status(500)
-//         .json({ error: "Something went wrong while calculating settlements" });
-//     }
-//   }
-// );
-
-// inside routes/group.ts (replace the old settlements handler)
-router.get(
-  "/:groupId/settlements",
-  authMiddleware,
-  async (req: AuthRequest, res) => {
-    try {
-      const { groupId } = req.params;
-
-      const group = await prisma.group.findUnique({
-        where: { id: groupId },
-        include: {
-          members: { include: { user: true } },
-          // include ALL expenses (payments + normal). We'll handle sign logic below.
-          expenses: {
-            include: {
-              paidBy: true,
-              expenseShare: { include: { user: true } },
-            },
-          },
-        },
-      });
-
-      if (!group) return res.status(404).json({ error: "Group not found" });
-
-      const round2 = (v: number) => Math.round(v * 100) / 100;
-
-      // 1) compute net balances (for balances list)
-      const balancesMap: Record<string, number> = {};
-      for (const m of group.members) balancesMap[m.userId] = 0;
-
-      for (const exp of group.expenses) {
-        // balances: paidBy gets +amount, each share subtracts
-        balancesMap[exp.paidById] = round2(
-          (balancesMap[exp.paidById] || 0) + Number(exp.amount)
-        );
-        for (const s of exp.expenseShare) {
-          balancesMap[s.userId] = round2(
-            (balancesMap[s.userId] || 0) - Number(s.amount)
-          );
-        }
-      }
-
-      const balances = group.members.map((m) => ({
-        userId: m.userId,
-        name: m.user?.name ?? null,
-        balance: round2(balancesMap[m.userId] || 0),
-      }));
-
-      // 2) Build pairwise aggregation (pairAgg[toId][fromId] = net amount fromId owes to toId)
-      // For normal expenses: pairAgg[to][from] += share
-      // For payments (exp.isPayment === true): we subtract - treat them as reducing pairAgg[to][from]
-      const pairAgg: Record<string, Record<string, number>> = {};
-
-      for (const exp of group.expenses) {
-        const toId = exp.paidById;
-        for (const s of exp.expenseShare) {
-          const fromId = s.userId;
-          const amt = round2(Number(s.amount));
-          if (amt < 0.01) continue;
-          if (fromId === toId) continue;
-          const sign = exp.isPayment ? -1 : 1; // payments reduce pairwise debt
-          pairAgg[toId] = pairAgg[toId] || {};
-          pairAgg[toId][fromId] = round2(
-            (pairAgg[toId][fromId] || 0) + sign * amt
-          );
-        }
-      }
-
-      // 3) Build settlementsRaw from pairAgg (only positive nets)
-      const settlementsRaw: {
-        fromId: string;
-        fromName?: string | null;
-        toId: string;
-        toName?: string | null;
-        amount: number;
-      }[] = [];
-
-      for (const toId of Object.keys(pairAgg)) {
-        for (const fromId of Object.keys(pairAgg[toId])) {
-          const amount = round2(pairAgg[toId][fromId]);
-          if (amount <= 0.009) continue; // ignore non-positive
-          const toMember = group.members.find((m) => m.userId === toId);
-          const fromMember = group.members.find((m) => m.userId === fromId);
-          settlementsRaw.push({
-            fromId,
-            fromName: fromMember?.user?.name ?? null,
-            toId,
-            toName: toMember?.user?.name ?? null,
-            amount,
-          });
-        }
-      }
-
-      // 4) Simplify: compute simplified settlements from net balances (greedy)
-      const creditors: { id: string; name?: string | null; amount: number }[] =
-        [];
-      const debtors: { id: string; name?: string | null; amount: number }[] =
-        [];
-
-      for (const m of group.members) {
-        const bal = round2(balancesMap[m.userId] || 0);
-        if (Math.abs(bal) < 0.01) continue;
-        if (bal > 0)
-          creditors.push({
-            id: m.userId,
-            name: m.user?.name ?? null,
-            amount: bal,
-          });
-        if (bal < 0)
-          debtors.push({
-            id: m.userId,
-            name: m.user?.name ?? null,
-            amount: -bal,
-          });
-      }
-
-      const settlementsSimplified: {
-        fromId: string;
-        fromName?: string | null;
-        toId: string;
-        toName?: string | null;
-        amount: number;
-      }[] = [];
-
-      let d = 0,
-        c = 0;
-      while (d < debtors.length && c < creditors.length) {
-        const debtor = debtors[d];
-        const creditor = creditors[c];
-        const amt = round2(Math.min(debtor.amount, creditor.amount));
-        if (amt >= 0.01) {
-          settlementsSimplified.push({
-            fromId: debtor.id,
-            fromName: debtor.name ?? null,
-            toId: creditor.id,
-            toName: creditor.name ?? null,
-            amount: amt,
-          });
-        }
-        debtor.amount = round2(debtor.amount - amt);
-        creditor.amount = round2(creditor.amount - amt);
-        if (debtor.amount <= 0.009) d++;
-        if (creditor.amount <= 0.009) c++;
-      }
-
-      return res.json({
-        group: group.name,
-        balances,
-        settlementsRaw,
-        settlementsSimplified,
-      });
-    } catch (err) {
-      console.error("Error calculating settlements:", err);
-      return res
-        .status(500)
-        .json({ error: "Something went wrong while calculating settlements" });
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
     }
+
+    const group = await prisma.group.findUnique({
+      where: { id: groupId },
+      include: {
+        members: { include: { user: { select: publicUserSelect } } },
+        // ALL expenses (payments + normal); payments reduce debts
+        expenses: { include: { expenseShare: true } },
+      },
+    });
+    if (!group) return res.status(404).json({ error: "Group not found" });
+
+    // people who left but still appear in the history
+    const memberIds = new Set(group.members.map((m) => m.userId));
+    const formerIds = new Set<string>();
+    for (const e of group.expenses) {
+      if (!memberIds.has(e.paidById)) formerIds.add(e.paidById);
+      for (const s of e.expenseShare) if (!memberIds.has(s.userId)) formerIds.add(s.userId);
+    }
+    const formerNames: Record<string, string | null> = {};
+    if (formerIds.size) {
+      const former = await prisma.user.findMany({
+        where: { id: { in: [...formerIds] } },
+        select: { id: true, name: true },
+      });
+      for (const u of former) formerNames[u.id] = u.name;
+    }
+
+    const { balances, settlementsRaw, settlementsSimplified } = computeSettlements(
+      group.members,
+      group.expenses,
+      formerNames
+    );
+
+    return res.json({ group: group.name, balances, settlementsRaw, settlementsSimplified });
+  } catch (err) {
+    console.error("Error calculating settlements:", err);
+    return res
+      .status(500)
+      .json({ error: "Something went wrong while calculating settlements" });
   }
-);
+});
+
+/* -------------------------------- Payments ------------------------------- */
 
 /**
  * POST /groups/:groupId/record-payment
- * Creates an expense with isPayment = true that represents a manual payment
- * payer (fromId) paid receiver (toId) amount.
- * After creation, return updated settlements (same shape as /settlements)
+ * Records that fromId paid toId. Any member may record a payment between two
+ * members (for example on their behalf), within the daily entry limit.
  */
-router.post(
-  "/:groupId/record-payment",
+router.post("/:groupId/record-payment", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    const { fromId, toId } = req.body ?? {};
+    const amountPaise = parseAmountToPaise(req.body?.amount);
+
+    if (
+      typeof fromId !== "string" ||
+      typeof toId !== "string" ||
+      fromId === toId ||
+      amountPaise === null
+    ) {
+      return res.status(400).json({ error: "Please choose who paid, who received it and the amount" });
+    }
+
+    const group = await prisma.group.findUnique({
+      where: { id: groupId },
+      include: { members: true },
+    });
+    const validUserIds = group?.members.map((m) => m.userId) ?? [];
+
+    if (!group || !validUserIds.includes(req.user!.userId)) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    if (!validUserIds.includes(fromId) || !validUserIds.includes(toId)) {
+      return res.status(400).json({ error: "Both users must be in the group" });
+    }
+
+    const requesterId = req.user!.userId;
+    if ((await dailyGroupTxCount(prisma, requesterId)) >= DAILY_GROUP_TX_LIMIT) {
+      return res.status(429).json({ error: dailyLimitMessage });
+    }
+
+    const users = await prisma.user.findMany({
+      where: { id: { in: [fromId, toId] } },
+      select: { id: true, name: true },
+    });
+    const fromUser = users.find((u) => u.id === fromId);
+    const toUser = users.find((u) => u.id === toId);
+
+    const payment = await prisma.expense.create({
+      data: {
+        description: `${fromUser?.name || "Someone"} paid ${toUser?.name || "someone"}`,
+        amountPaise,
+        groupId,
+        paidById: fromId,
+        createdById: requesterId,
+        isPayment: true,
+        expenseShare: { create: { userId: toId, amountPaise } },
+      },
+      include: {
+        paidBy: { select: publicUserSelect },
+        expenseShare: { include: { user: { select: publicUserSelect } } },
+        group: true,
+      },
+    });
+
+    return res.json(payment);
+  } catch (err) {
+    console.error("POST record-payment error:", err);
+    return res.status(500).json({ error: "Failed to record payment" });
+  }
+});
+
+/* ------------------------------- Management ------------------------------ */
+
+// Rename a group (any member)
+router.patch("/:groupId", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    const { name } = req.body ?? {};
+
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    if (!isNonEmptyText(name, 100)) {
+      return res.status(400).json({ error: "Group name must be 1 to 100 characters" });
+    }
+
+    const group = await prisma.group.update({
+      where: { id: groupId },
+      data: { name: name.trim() },
+      select: { id: true, name: true },
+    });
+    return res.json(group);
+  } catch (err) {
+    console.error("PATCH group error:", err);
+    return res.status(500).json({ error: "Failed to rename group" });
+  }
+});
+
+// Add a member (any member can add someone)
+router.post("/:groupId/members", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    const { userId } = req.body ?? {};
+
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    if (typeof userId !== "string" || !userId) {
+      return res.status(400).json({ error: "Please choose a person to add" });
+    }
+
+    const user = await prisma.user.findFirst({
+      where: { id: userId, ...activeUser },
+      select: publicUserSelect,
+    });
+    if (!user) return res.status(400).json({ error: "That user does not exist" });
+
+    if (await isGroupMember(prisma, groupId, userId)) {
+      return res.status(409).json({ error: "This person is already in the group" });
+    }
+    const count = await prisma.groupMember.count({ where: { groupId } });
+    if (count >= MAX_GROUP_MEMBERS) {
+      return res.status(400).json({
+        error: "A group can have at most " + MAX_GROUP_MEMBERS + " members",
+      });
+    }
+
+    const member = await prisma.groupMember.create({
+      data: { groupId, userId },
+      include: { user: { select: publicUserSelect } },
+    });
+    return res.status(201).json(member);
+  } catch (err) {
+    console.error("POST group member error:", err);
+    return res.status(500).json({ error: "Failed to add member" });
+  }
+});
+
+// Remove another member (only when that person is settled)
+router.delete(
+  "/:groupId/members/:userId",
   authMiddleware,
   async (req: AuthRequest, res) => {
     try {
-      const { groupId } = req.params;
-      const { fromId, toId, amount } = req.body;
+      const { groupId, userId } = req.params;
+      const requesterId = req.user!.userId;
 
-      if (!fromId || !toId || !amount || Number(amount) <= 0) {
-        return res.status(400).json({ error: "Missing or invalid fields" });
+      if (!(await isGroupMember(prisma, groupId, requesterId))) {
+        return res.status(404).json({ error: "Group not found" });
+      }
+      if (userId === requesterId) {
+        return res.status(400).json({ error: "To remove yourself, use Leave group" });
+      }
+      if (!(await isGroupMember(prisma, groupId, userId))) {
+        return res.status(404).json({ error: "This person is not in the group" });
       }
 
-      // verify group and membership
-      const group = await prisma.group.findUnique({
-        where: { id: groupId },
-        include: { members: true },
-      });
-      if (!group) return res.status(404).json({ error: "Group not found" });
-
-      const validUserIds = group.members.map((m) => m.userId);
-      if (!validUserIds.includes(fromId) || !validUserIds.includes(toId)) {
-        return res
-          .status(400)
-          .json({ error: "Both users must be in the group" });
+      const balance = (await groupNetBalances(prisma, groupId))[userId] || 0;
+      if (balance !== 0) {
+        return res.status(409).json({ error: unsettledMessage("they", balance) });
       }
 
-      const users = await prisma.user.findMany({
-        where: {
-          id: { in: [fromId, toId] },
-        },
-        select: { id: true, name: true },
-      });
-
-      const fromUser = users.find((u) => u.id === fromId);
-      const toUser = users.find((u) => u.id === toId);
-
-      const description = `Payment from ${fromUser?.name || fromId} to ${
-        toUser?.name || toId
-      }`;
-
-      // create payment expense (isPayment=true) - paidBy = payer (fromId)
-      const payment = await prisma.expense.create({
-        data: {
-          description: description,
-          amount,
-          groupId,
-          paidById: fromId,
-          isPayment: true,
-          expenseShare: {
-            create: {
-              userId: toId,
-              amount,
-            },
-          },
-        },
-        include: {
-          paidBy: true,
-          expenseShare: { include: { user: true } },
-          group: true,
-        },
-      });
-
-      res.json(payment);
-
-      // compute updated settlements by calling the same logic as above:
-      const refreshedGroup = await prisma.group.findUnique({
-        where: { id: groupId },
-        include: {
-          members: { include: { user: true } },
-          expenses: {
-            include: {
-              paidBy: true,
-              expenseShare: { include: { user: true } },
-            },
-          },
-        },
-      });
-
-      if (!refreshedGroup)
-        return res
-          .status(500)
-          .json({ error: "Failed to reload group after payment" });
-
-      // compute balances, pairAgg and simplified again (DRY copied from above)
-      const balancesMap: Record<string, number> = {};
-      for (const m of refreshedGroup.members) balancesMap[m.userId] = 0;
-      for (const exp of refreshedGroup.expenses) {
-        balancesMap[exp.paidById] = round2(
-          (balancesMap[exp.paidById] || 0) + Number(exp.amount)
-        );
-        for (const s of exp.expenseShare) {
-          balancesMap[s.userId] = round2(
-            (balancesMap[s.userId] || 0) - Number(s.amount)
-          );
-        }
-      }
-      const balances = refreshedGroup.members.map((m) => ({
-        userId: m.userId,
-        name: m.user?.name ?? null,
-        balance: round2(balancesMap[m.userId] || 0),
-      }));
-
-      const pairAgg: Record<string, Record<string, number>> = {};
-      for (const exp of refreshedGroup.expenses) {
-        if (exp.isPayment) continue; // normal expenses
-        const toId = exp.paidById;
-        for (const s of exp.expenseShare) {
-          const fromId = s.userId;
-          if (fromId === toId) continue;
-          pairAgg[toId] = pairAgg[toId] || {};
-          pairAgg[toId][fromId] = round2(
-            (pairAgg[toId][fromId] || 0) + Number(s.amount)
-          );
-        }
-      }
-      // apply payments as reductions
-      for (const exp of refreshedGroup.expenses) {
-        if (!exp.isPayment) continue;
-        const payer = exp.paidById;
-        for (const s of exp.expenseShare) {
-          const receiver = s.userId;
-          pairAgg[receiver] = pairAgg[receiver] || {};
-          pairAgg[receiver][payer] = round2(
-            (pairAgg[receiver][payer] || 0) - Number(s.amount)
-          );
-        }
-      }
-
-      const membersIds = refreshedGroup.members.map((m) => m.userId);
-      const settlementsRaw: {
-        fromId: string;
-        fromName?: string | null;
-        toId: string;
-        toName?: string | null;
-        amount: number;
-      }[] = [];
-      for (let i = 0; i < membersIds.length; i++) {
-        for (let j = i + 1; j < membersIds.length; j++) {
-          const A = membersIds[i];
-          const B = membersIds[j];
-          const aToB = pairAgg[A]?.[B] || 0;
-          const bToA = pairAgg[B]?.[A] || 0;
-          const net = round2(aToB - bToA);
-          if (net > 0.009) {
-            const toMember = refreshedGroup.members.find((m) => m.userId === A);
-            const fromMember = refreshedGroup.members.find(
-              (m) => m.userId === B
-            );
-            settlementsRaw.push({
-              fromId: B,
-              fromName: fromMember?.user?.name ?? null,
-              toId: A,
-              toName: toMember?.user?.name ?? null,
-              amount: net,
-            });
-          } else if (net < -0.009) {
-            const toMember = refreshedGroup.members.find((m) => m.userId === B);
-            const fromMember = refreshedGroup.members.find(
-              (m) => m.userId === A
-            );
-            settlementsRaw.push({
-              fromId: A,
-              fromName: fromMember?.user?.name ?? null,
-              toId: B,
-              toName: toMember?.user?.name ?? null,
-              amount: Math.abs(net),
-            });
-          }
-        }
-      }
-
-      // simplified (from balances)
-      const creditors: { id: string; name?: string | null; amount: number }[] =
-        [];
-      const debtors: { id: string; name?: string | null; amount: number }[] =
-        [];
-      for (const m of refreshedGroup.members) {
-        const bal = round2(balancesMap[m.userId] || 0);
-        if (Math.abs(bal) < 0.01) continue;
-        if (bal > 0)
-          creditors.push({
-            id: m.userId,
-            name: m.user?.name ?? null,
-            amount: bal,
-          });
-        else
-          debtors.push({
-            id: m.userId,
-            name: m.user?.name ?? null,
-            amount: -bal,
-          });
-      }
-
-      const settlementsSimplified: {
-        fromId: string;
-        fromName?: string | null;
-        toId: string;
-        toName?: string | null;
-        amount: number;
-      }[] = [];
-      let d = 0,
-        c = 0;
-      while (d < debtors.length && c < creditors.length) {
-        const debtor = debtors[d];
-        const creditor = creditors[c];
-        const amt = round2(Math.min(debtor.amount, creditor.amount));
-        if (amt >= 0.01) {
-          settlementsSimplified.push({
-            fromId: debtor.id,
-            fromName: debtor.name ?? null,
-            toId: creditor.id,
-            toName: creditor.name ?? null,
-            amount: amt,
-          });
-        }
-        debtor.amount = round2(debtor.amount - amt);
-        creditor.amount = round2(creditor.amount - amt);
-        if (debtor.amount <= 0.009) d++;
-        if (creditor.amount <= 0.009) c++;
-      }
-
-      return res.json({
-        message: "Payment recorded",
-        payment,
-        updated: { balances, settlementsRaw, settlementsSimplified },
-      });
+      await removeMemberFromGroup(prisma, groupId, userId);
+      return res.json({ ok: true });
     } catch (err) {
-      console.error("POST record-payment error:", err);
-      return res.status(500).json({ error: "Failed to record payment" });
+      console.error("DELETE group member error:", err);
+      return res.status(500).json({ error: "Failed to remove member" });
     }
   }
 );
+
+// Leave a group (only when settled). The last member leaving deletes it.
+router.post("/:groupId/leave", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    const userId = req.user!.userId;
+
+    if (!(await isGroupMember(prisma, groupId, userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+
+    const balance = (await groupNetBalances(prisma, groupId))[userId] || 0;
+    if (balance !== 0) {
+      return res.status(409).json({ error: unsettledMessage("you", balance), balance: balance / 100 });
+    }
+
+    const { groupDeleted } = await removeMemberFromGroup(prisma, groupId, userId);
+    return res.json({ ok: true, groupDeleted });
+  } catch (err) {
+    console.error("POST leave group error:", err);
+    return res.status(500).json({ error: "Failed to leave group" });
+  }
+});
+
+// Delete a group (any member, only when everyone is settled)
+router.delete("/:groupId", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+
+    const balances = await groupNetBalances(prisma, groupId);
+    if (Object.values(balances).some((b) => b !== 0)) {
+      return res.status(409).json({
+        error: "Everyone needs to be settled before this group can be deleted.",
+      });
+    }
+
+    await deleteGroupCompletely(prisma, groupId);
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("DELETE group error:", err);
+    return res.status(500).json({ error: "Failed to delete group" });
+  }
+});
 
 export default router;

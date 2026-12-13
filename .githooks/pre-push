@@ -1,0 +1,32 @@
+#!/bin/sh
+# Runs all checks before anything is pushed to main. Pushes to other
+# branches are not slowed down (GitHub CI still checks them).
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+
+run_checks=0
+while read local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    run_checks=1
+  fi
+done
+
+[ "$run_checks" -eq 0 ] && exit 0
+
+root="$(git rev-parse --show-toplevel)"
+echo "Pushing to main, so running all checks first..."
+
+echo "> backend: type check and tests"
+(cd "$root/backend" && pnpm typecheck && pnpm test) || {
+  echo "Backend checks failed. Push cancelled."
+  exit 1
+}
+
+echo "> frontend: type check, lint and tests"
+(cd "$root/frontend" && pnpm typecheck && pnpm lint && pnpm test) || {
+  echo "Frontend checks failed. Push cancelled."
+  exit 1
+}
+
+echo "All checks passed."
+exit 0

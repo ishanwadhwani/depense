@@ -1,25 +1,35 @@
 import { Router } from "express";
-import { PrismaClient } from "@prisma/client";
-import { authMiddleware } from "../middleware/authMiddleware";
+import { authMiddleware, AuthRequest } from "../middleware/authMiddleware";
+import { prisma } from "../lib/prisma";
+import { rateLimit } from "../lib/security";
 
 const router = Router();
-const prisma = new PrismaClient();
 
-router.get("/", authMiddleware, async (req, res) => {
+// Email lookup (for adding group members) is limited per user, so nobody can
+// mass-check which emails are registered.
+const lookupLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  key: (req) => (req as AuthRequest).user?.userId ?? null,
+});
+
+router.get("/", authMiddleware, lookupLimiter, async (req, res) => {
     try { 
-        const qEmail = req.query.email as string | undefined;
+        const qEmail = req.query.email;
 
-        if (!qEmail) {
-            return res.status(400).json({ error: "email query required" })
+        if (!qEmail || typeof qEmail !== "string") {
+            return res.status(400).json({ error: "Please enter an email address" })
         }
 
-        const user = await prisma.user.findUnique({
-            where: { email: qEmail },
+        const user = await prisma.user.findFirst({
+            where: { email: qEmail.trim().toLowerCase(), deletedAt: null },
             select: { id: true, name: true, email: true },
         });
 
         if (!user) {
-            return res.status(400).json({ error: "User not found" });
+            return res.status(404).json({
+                error: "No Depense account uses this email. Ask them to sign up first, then add them.",
+            });
         }
 
         res.json(user);

@@ -13,9 +13,17 @@ model User {
   password String
   name     String
 
-  expenses Expense[]
-  groups   GroupMember[]
-  expenseShare ExpenseShare[]
+  /// Bumped on password change: every token issued before is rejected.
+  tokenVersion Int @default(0)
+
+  /// Set when the user deletes their account. The row is kept (anonymised)
+  /// so shared group history stays correct for the other members.
+  deletedAt DateTime?
+
+  expenses        Expense[]      @relation("ExpensePaidBy")
+  createdExpenses Expense[]      @relation("ExpenseCreatedBy")
+  groups          GroupMember[]
+  expenseShare    ExpenseShare[]
 }
 
 model Group {
@@ -38,7 +46,9 @@ model GroupMember {
 model Expense {
   id          String   @id @default(cuid())
   description String
-  amount      Float
+  /// Money is stored as whole paise (₹1 = 100) to avoid floating-point drift.
+  /// The API still speaks rupees: see src/lib/prisma.ts (computed `amount`).
+  amountPaise Int
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -46,18 +56,25 @@ model Expense {
   group     Group?   @relation(fields: [groupId], references: [id])
 
   paidById  String
-  paidBy    User    @relation(fields: [paidById], references: [id])
+  paidBy    User    @relation("ExpensePaidBy", fields: [paidById], references: [id])
+
+  /// Who entered this record (may differ from the payer). Null for old rows.
+  createdById String?
+  createdBy   User?   @relation("ExpenseCreatedBy", fields: [createdById], references: [id])
 
   expenseShare ExpenseShare[]
 
   isPayment    Boolean        @default(false)
+
+  @@index([createdById, createdAt])
 }
 
 model ExpenseShare {
-  id        String   @id @default(cuid())
-  expenseId String
-  userId    String
-  amount    Float
+  id          String   @id @default(cuid())
+  expenseId   String
+  userId      String
+  /// Whole paise, see Expense.amountPaise
+  amountPaise Int
 
   expense   Expense @relation(fields: [expenseId], references: [id])
   user      User    @relation(fields: [userId], references: [id])

@@ -1,7 +1,9 @@
 "use client";
 
-import React, { createContext, useContext, useMemo, useState } from "react";
-import { v4 as uuidv4 } from "uuid";
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { FiAlertCircle, FiCheck, FiInfo, FiX } from "react-icons/fi";
+import clsx from "clsx";
 
 type ToastType = "success" | "error" | "info";
 
@@ -16,6 +18,9 @@ type Toast = {
 type ToastContextType = {
   push: (t: Omit<Toast, "id">) => string;
   pop: (id: string) => void;
+  success: (message: string, title?: string) => string;
+  error: (message: string, title?: string) => string;
+  info: (message: string, title?: string) => string;
 };
 
 const ToastContext = createContext<ToastContextType | null>(null);
@@ -28,92 +33,99 @@ export function useToast() {
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const counter = useRef(0);
 
-  const push = (t: Omit<Toast, "id">) => {
-    const id = uuidv4();
-    const toast: Toast = { id, ...t, timeout: t.timeout ?? 4000 };
-    setToasts((s) => [...s, toast]);
-
-    if (toast.timeout && toast.timeout > 0) {
-      setTimeout(() => {
-        setToasts((s) => s.filter((x) => x.id !== id));
-      }, toast.timeout);
-    }
-    return id;
-  };
-
-  const pop = (id: string) => {
+  const pop = useCallback((id: string) => {
     setToasts((s) => s.filter((t) => t.id !== id));
-  };
+  }, []);
 
-  const value = useMemo(() => ({ push, pop }), []);
+  const push = useCallback(
+    (t: Omit<Toast, "id">) => {
+      counter.current += 1;
+      const id = `toast-${Date.now()}-${counter.current}`;
+      const timeout = t.timeout ?? (t.type === "error" ? 6000 : 4000);
+      // Keep at most three on screen
+      setToasts((s) => [...s.slice(-2), { ...t, id, timeout }]);
+      if (timeout > 0) window.setTimeout(() => pop(id), timeout);
+      return id;
+    },
+    [pop]
+  );
+
+  const value = useMemo<ToastContextType>(
+    () => ({
+      push,
+      pop,
+      success: (message, title) => push({ type: "success", message, title }),
+      error: (message, title) => push({ type: "error", message, title }),
+      info: (message, title) => push({ type: "info", message, title }),
+    }),
+    [push, pop]
+  );
 
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <ToastContainer toasts={toasts} onClose={pop} />
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] z-[200] flex flex-col items-center gap-2 px-4 md:inset-x-auto md:top-auto md:right-6 md:bottom-6 md:items-end"
+      >
+        <AnimatePresence initial={false}>
+          {toasts.map((t) => (
+            <ToastCard key={t.id} toast={t} onClose={() => pop(t.id)} />
+          ))}
+        </AnimatePresence>
+      </div>
     </ToastContext.Provider>
   );
 }
 
-function ToastContainer({
-  toasts,
-  onClose,
-}: {
-  toasts: Toast[];
-  onClose: (id: string) => void;
-}) {
+const icons = {
+  success: <FiCheck />,
+  error: <FiAlertCircle />,
+  info: <FiInfo />,
+};
+
+const iconTone = {
+  success: "bg-pos-soft text-pos",
+  error: "bg-neg-soft text-neg",
+  info: "bg-brand-soft text-brand",
+};
+
+function ToastCard({ toast, onClose }: { toast: Toast; onClose: () => void }) {
   return (
-    <div
-      aria-live="polite"
-      className="fixed z-50 right-4 top-4 flex flex-col gap-2 max-w-xs card"
+    <motion.div
+      layout
+      role={toast.type === "error" ? "alert" : "status"}
+      initial={{ opacity: 0, y: 12, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.18 } }}
+      transition={{ type: "spring", stiffness: 480, damping: 34 }}
+      drag="x"
+      dragConstraints={{ left: 0, right: 0 }}
+      dragElastic={0.6}
+      onDragEnd={(_, info) => {
+        if (Math.abs(info.offset.x) > 90) onClose();
+      }}
+      className="pointer-events-auto flex w-full max-w-sm cursor-grab items-start gap-3 rounded-2xl border border-line bg-surface p-3.5 pr-2 shadow-lg active:cursor-grabbing"
     >
-      {toasts.map((t) => (
-        <div
-          key={t.id}
-          role="status"
-          className={`w-full rounded-lg shadow-lg p-3 border flex items-start gap-3 ${
-            t.type === "success"
-              ? "text-positive border-green-200"
-              : t.type === "error"
-              ? "text-negative border-red-200"
-              : "text-gray-200 border-gray-200"
-          }`}
-        >
-          <div className="flex-0">
-            {t.type === "success" ? (
-              <span className="flex w-6 h-6 rounded-full bg-green-500 text-white text-xs items-center justify-center">
-                ✓
-              </span>
-            ) : t.type === "error" ? (
-              <span className="flex w-6 h-6 rounded-full bg-red-500 text-white text-xs items-center justify-center">
-                !
-              </span>
-            ) : (
-              <span className="flex w-6 h-6 rounded-full bg-gray-500 text-white text-xs items-center justify-center">
-                i
-              </span>
-            )}
-          </div>
-
-          <div className="flex-1 min-w-0">
-            {t.title && <div className="font-semibold text-sm">{t.title}</div>}
-            <div className="text-sm text-[color:var(--muted)] break-words">
-              {t.message}
-            </div>
-          </div>
-
-          <div className="flex-0 self-start">
-            <button
-              onClick={() => onClose(t.id)}
-              aria-label="Close notification"
-              className="text-gray-400 hover:text-gray-600 p-1"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      ))}
-    </div>
+      <span
+        className={clsx("mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm", iconTone[toast.type])}
+      >
+        {icons[toast.type]}
+      </span>
+      <div className="min-w-0 flex-1 pt-0.5">
+        {toast.title && <div className="text-sm font-semibold text-fg">{toast.title}</div>}
+        <div className="text-sm leading-5 break-words text-muted">{toast.message}</div>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Dismiss notification"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-subtle transition-colors hover:bg-surface-2 hover:text-fg"
+      >
+        <FiX size={14} />
+      </button>
+    </motion.div>
   );
 }

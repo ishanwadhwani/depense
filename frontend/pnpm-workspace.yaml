@@ -1,0 +1,13 @@
+onlyBuiltDependencies:
+  - '@tailwindcss/oxide'
+  - sharp
+  - unrs-resolver
+
+# eslint-config-next loads its plugins from the project root,
+# so they must be hoisted (pnpm 10 no longer does this by default).
+publicHoistPattern:
+  - '*eslint*'
+
+# next pins an old postcss with known advisories; force the patched 8.5.x line
+overrides:
+  postcss: ^8.5.23

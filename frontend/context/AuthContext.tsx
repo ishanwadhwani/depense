@@ -1,129 +1,71 @@
 "use client";
 
-import React, {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  ReactNode,
-} from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react";
+import { User, AuthContextType } from "@/utils/types";
+import { API_URL, UNAUTHORIZED_EVENT } from "@/utils/api";
 
-type User = { id: string; name?: string; email?: string } | null;
-
-type AuthContextType = {
-  token: string | null;
-  user: User;
-  isLoggedIn: boolean;
-  isReady: boolean;
-  login: (token: string, user?: User) => Promise<void>;
-  logout: () => void;
-};
-
+/**
+ * Session = httpOnly cookie set by the backend. This context never sees or
+ * stores the token; it only asks the backend "who am I?" (/auth/me).
+ */
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+async function fetchMe(): Promise<User> {
+  try {
+    const res = await fetch(`${API_URL}/auth/me`, { credentials: "same-origin" });
+    if (!res.ok) return null;
+    const payload = await res.json();
+    return payload.user ?? null;
+  } catch (err) {
+    console.warn("fetchMe error:", err);
+    return null;
+  }
+}
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
-  const [token, setToken] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
-  const [user, setUser] = useState<AuthContextType["user"]>(null);
-
-  const fetchMe = async (tok: string) => {
-    try {
-      const res = await fetch(`${API}/auth/me`, {
-        headers: { Authorization: `Bearer ${tok}` },
-      });
-      if (!res.ok) throw new Error("Failed to fetch user");
-      const payload = await res.json();
-      return payload.user ?? payload;
-    } catch (err) {
-      console.warn("fetchMe error:", err);
-      return null;
-    }
-  };
+  const [user, setUser] = useState<User>(null);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const storedToken = localStorage.getItem("token");
-        const storedUser = localStorage.getItem("user");
-
-        if (storedToken) {
-          setToken(storedToken);
-        }
-        if (storedUser) {
-          try {
-            setUser(JSON.parse(storedUser));
-          } catch {}
-        }
-
-        if (storedToken && !storedUser) {
-          const me = await fetchMe(storedToken);
-          if (me) {
-            setUser(me);
-            try {
-              localStorage.setItem("user", JSON.stringify(me));
-            } catch {}
-          }
-        }
-      } catch (err) {
-        console.warn("Auth init error:", err);
-      } finally {
-        setIsReady(true);
-      }
-    })();
-  }, []);
-
-  const login = async (newToken: string, userObj?: User) => {
-    setToken(newToken);
-    try {
-      localStorage.setItem("token", newToken);
-      // if (userObj) localStorage.setItem("user", JSON.stringify(userObj));
-    } catch (err) {
-      console.warn("localStorage error:", err);
-    }
-
-    if (userObj) {
-      setUser(userObj);
-      try {
-        localStorage.setItem("user", JSON.stringify(userObj));
-      } catch {}
-      return;
-    }
-
-    const me = await fetchMe(newToken);
-    if (me) {
-      setUser(me);
-      try {
-        localStorage.setItem("user", JSON.stringify(me));
-      } catch {}
-    } else {
-      setUser(null);
-    }
-  };
-
-  const logout = () => {
-    setToken(null);
-    setUser(null);
+    // Remove tokens left in localStorage by older versions of the app.
     try {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
+    } catch {}
+
+    (async () => {
+      setUser(await fetchMe());
+      setIsReady(true);
+    })();
+
+    // Any API call that comes back 401 means the session ended (password
+    // changed elsewhere, cookie expired). Drop the user so pages redirect.
+    const onUnauthorized = () => setUser(null);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  const login = useCallback(async (userObj?: User) => {
+    setUser(userObj ?? (await fetchMe()));
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch(`${API_URL}/auth/logout`, { method: "POST", credentials: "same-origin" });
     } catch (err) {
-      console.warn("localStorage error:", err);
+      console.warn("logout error:", err);
     }
-  };
+    setUser(null);
+  }, []);
+
+  const refreshUser = useCallback(async (): Promise<User | null> => {
+    const me = await fetchMe();
+    setUser(me);
+    return me;
+  }, []);
 
   return (
-    <AuthContext.Provider
-      value={{
-        token,
-        user,
-        isLoggedIn: !!token,
-        isReady,
-        login,
-        logout,
-      }}
-    >
+    <AuthContext.Provider value={{ user, isLoggedIn: !!user, isReady, login, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

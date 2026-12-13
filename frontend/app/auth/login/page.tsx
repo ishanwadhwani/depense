@@ -1,100 +1,106 @@
 "use client";
 
+import { Suspense, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
-import { useRouter } from "next/navigation";
-import Link from "next/Link";
+import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { FiLock, FiMail } from "react-icons/fi";
 
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ToastProvider";
+import AuthShell, { PasswordToggle } from "@/components/auth/AuthShell";
+import Input from "@/components/ui/Input";
+import Button from "@/components/ui/Button";
+import { Notice } from "@/components/ui/Misc";
+import { safeNext } from "@/components/ProtectedRoute";
+import { api, errorMessage } from "@/utils/api";
+import type { User } from "@/utils/types";
 
-type LoginFormInputs = {
-  email: string;
-  password: string;
-};
+type LoginFormInputs = { email: string; password: string };
 
 export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
+  const params = useSearchParams();
   const toast = useToast();
+  const { login, isLoggedIn, isReady } = useAuth();
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const next = safeNext(params.get("next"));
 
   const {
     register,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, isSubmitting },
   } = useForm<LoginFormInputs>();
-  const { login } = useAuth();
+
+  // Already signed in: skip this page
+  useEffect(() => {
+    if (isReady && isLoggedIn) router.replace(next);
+  }, [isReady, isLoggedIn, next, router]);
 
   const onSubmit = async (data: LoginFormInputs) => {
+    setServerError(null);
     try {
-      const res = await fetch("http://localhost:4000/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-
-      const result = await res.json();
-
-      if (!res.ok) {
-        alert(result.error || "Login failed");
-        return;
-      }
-      login(result.token, result.user);
-      toast.push({
-        type: "success",
-        title: "Logged In",
-        message: "Welcome back! 🎉",
-      });
-      router.replace("/expenses");
-    } catch (error) {
-      console.error(error);
-      toast.push({
-        type: "error",
-        title: "Login Failed",
-        message: "Invalid email/password. Please try again.",
-      });
+      const result = await api.post<{ user: User }>("/auth/login", data);
+      await login(result.user);
+      const first = result.user?.name?.split(" ")[0];
+      toast.success(first ? `Welcome back, ${first}.` : "Welcome back.");
+      router.replace(next);
+    } catch (err) {
+      setServerError(errorMessage(err, "Could not log you in. Please try again."));
     }
   };
 
   return (
-    <div className="flex justify-center items-center h-screen">
-      <div className="bg-white/60 shadow-md rounded-lg p-8 w-96">
-        <h1 className="text-2xl font-bold mb-4">Login</h1>
-
-        <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
-          <input
-            type="email"
-            placeholder="Email"
-            {...register("email", { required: "Email is required" })}
-            className="border p-2 rounded"
-          />
-          {errors.email && (
-            <p className="text-red-500 text-sm">{errors.email.message}</p>
-          )}
-
-          <input
-            type="password"
-            placeholder="Password"
-            {...register("password", { required: "Password is required" })}
-            className="border p-2 rounded"
-          />
-          {errors.password && (
-            <p className="text-red-500 text-sm">{errors.password.message}</p>
-          )}
-
-          <button
-            type="submit"
-            className="bg-blue-600 text-white py-2 rounded hover:bg-blue-700"
-          >
-            Login
-          </button>
-        </form>
-
-        <p className="text-sm mt-4">
-          Don&apos;t have an account?{" "}
-          <Link href="/auth/signup" className="text-blue-600 hover:underline">
-            Signup
+    <AuthShell
+      title="Welcome back"
+      subtitle="Log in to see your groups and balances."
+      footer={
+        <>
+          New to Depense?{" "}
+          <Link href={`/auth/signup${next !== "/groups" ? `?next=${encodeURIComponent(next)}` : ""}`} className="link">
+            Create an account
           </Link>
-        </p>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        {serverError && <Notice tone="error">{serverError}</Notice>}
+        <Input
+          label="Email"
+          type="email"
+          autoComplete="email"
+          inputMode="email"
+          placeholder="you@example.com"
+          icon={<FiMail />}
+          error={errors.email?.message}
+          {...register("email", {
+            required: "Please enter your email",
+            pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: "Please enter a valid email address" },
+          })}
+        />
+        <Input
+          label="Password"
+          type={showPassword ? "text" : "password"}
+          autoComplete="current-password"
+          placeholder="Your password"
+          icon={<FiLock />}
+          trailing={<PasswordToggle shown={showPassword} onToggle={() => setShowPassword((s) => !s)} />}
+          error={errors.password?.message}
+          {...register("password", { required: "Please enter your password" })}
+        />
+        <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+          {isSubmitting ? "Logging in" : "Log in"}
+        </Button>
+      </form>
+    </AuthShell>
   );
 }
