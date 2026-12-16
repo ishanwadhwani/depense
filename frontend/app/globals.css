@@ -128,6 +128,9 @@
 
 @layer base {
   html {
+    /* Always keep room for the scrollbar, so nothing shifts sideways when a
+       dialog locks scrolling or a page is too short to scroll. */
+    scrollbar-gutter: stable;
     -webkit-text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
   }
@@ -185,8 +188,9 @@ html.lenis,
 html.lenis body {
   height: auto;
 }
+/* hidden (not clip) keeps the reserved scrollbar space while scrolling is locked */
 .lenis:not(.lenis-autoToggle).lenis-stopped {
-  overflow: clip;
+  overflow: hidden;
 }
 .lenis [data-lenis-prevent],
 .lenis [data-lenis-prevent-wheel],
