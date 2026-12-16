@@ -19,16 +19,15 @@ export function lockScroll() {
   locks++;
   if (locks > 1) return;
   lenis?.stop();
-  const gap = window.innerWidth - document.documentElement.clientWidth;
+  // The page keeps room for the scrollbar (scrollbar-gutter in globals.css),
+  // so hiding overflow does not move anything sideways.
   document.documentElement.style.overflow = "hidden";
-  if (gap > 0) document.documentElement.style.paddingRight = `${gap}px`;
 }
 
 export function unlockScroll() {
   locks = Math.max(0, locks - 1);
   if (locks > 0) return;
   document.documentElement.style.overflow = "";
-  document.documentElement.style.paddingRight = "";
   lenis?.start();
 }
 
