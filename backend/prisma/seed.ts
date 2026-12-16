@@ -38,7 +38,7 @@ async function main() {
 await prisma.expense.create({
   data: {
     description: "Lunch",
-    amount: 500,
+    amountPaise: 50000, // ₹500 (money is stored in paise)
     groupId: group.id,
     paidById: user1.id, // ✅ now valid
     // updatedAt is auto-handled by @updatedAt, no need to set

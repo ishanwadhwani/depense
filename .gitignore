@@ -9,3 +9,9 @@ backend/.env
 
 # general
 .DS_Store
+
+# local database backups (contain real user data)
+database/backups/
+
+# Vercel CLI project links (per machine)
+.vercel

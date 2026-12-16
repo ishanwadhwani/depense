@@ -1,0 +1,9 @@
+# The Vercel CLI does not read .gitignore: keep secrets and local files out of uploads.
+.env
+.env.*
+!.env.example
+node_modules
+dist
+src/generated
+test
+vitest.config.mts

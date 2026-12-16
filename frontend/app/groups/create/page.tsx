@@ -1,228 +1,159 @@
 "use client";
 
-import { useForm, useFieldArray } from "react-hook-form";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { FiTrash2 } from "react-icons/fi";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { AnimatePresence, motion } from "framer-motion";
+import { FiArrowLeft, FiX } from "react-icons/fi";
 
 import ProtectedRoute from "@/components/ProtectedRoute";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/components/ToastProvider";
-
-type MemberField = {
-  userId: string;
-  name: string;
-};
-
-type FormValues = {
-  name: string;
-  members: MemberField[];
-};
+import PersonSearch from "@/components/groups/PersonSearch";
+import Input from "@/components/ui/Input";
+import Button from "@/components/ui/Button";
+import Avatar from "@/components/ui/Avatar";
+import { Notice } from "@/components/ui/Misc";
+import { api, errorMessage } from "@/utils/api";
+import { SITE } from "@/utils/site";
+import type { PublicUser } from "@/utils/types";
 
 export default function CreateGroupPage() {
-  const { token } = useAuth();
+  return (
+    <ProtectedRoute>
+      <CreateGroupForm />
+    </ProtectedRoute>
+  );
+}
+
+function CreateGroupForm() {
+  const { user } = useAuth();
   const router = useRouter();
   const toast = useToast();
+  const [name, setName] = useState("");
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [members, setMembers] = useState<PublicUser[]>([]);
   const [serverError, setServerError] = useState<string | null>(null);
-  const [searchEmail, setSearchEmail] = useState("");
-  const [foundUser, setFoundUser] = useState<{
-    id: string;
-    name: string;
-    email: string;
-  } | null>(null);
-  const [searching, setSearching] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-  const { register, control, handleSubmit } = useForm<FormValues>({
-    defaultValues: { name: "", members: [] },
-  });
+  const excludeIds = [user?.id ?? "", ...members.map((m) => m.id)];
 
-  const { fields, append, remove } = useFieldArray({
-    control,
-    name: "members",
-  });
-
-  const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
-
-  const handleSearch = async () => {
-    setFoundUser(null);
-    if (!searchEmail) return;
-    try {
-      const res = await fetch(
-        `${API}/users?email=${encodeURIComponent(searchEmail)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Not found");
-      }
-      const user = await res.json();
-      setFoundUser(user);
-    } catch (err: unknown) {
-      setFoundUser(null);
-      if (err instanceof Error) {
-        setServerError(err.message || "Search failed");
-      } else {
-        setServerError("Search failed");
-      }
-    }
-  };
-
-  const addFoundUserToList = () => {
-    if (!foundUser) return;
-
-    if (fields.some((f) => f.userId === foundUser.id)) {
-      setServerError("User already added");
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setServerError(null);
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNameError("Please give the group a name.");
       return;
     }
-    append({ userId: foundUser.id, name: foundUser.name });
-    setFoundUser(null);
-    setSearchEmail("");
-  };
-
-  const onSubmit = async (data: FormValues) => {
-    setServerError(null);
-    const memberIds = data.members.map((m) => m.userId).filter(Boolean);
+    setSaving(true);
     try {
-      const res = await fetch(`${API}/groups`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          name: data.name,
-          members: memberIds,
-        }),
+      const group = await api.post<{ id: string }>("/groups", {
+        name: trimmed,
+        members: members.map((m) => m.id),
       });
-
-      const result = await res.json();
-      if (!res.ok) {
-        throw new Error(result.error || "Failed to create group");
-      }
-
-      router.push(`/group/${result.id}`);
-      toast.push({ 
-        type: "success",
-        title: "Created",
-        message: "Group created successfully 🎉" 
-      });
-    } catch (err: unknown) {
-      console.error(err);
-      // if (err instanceof Error) {
-      //   setServerError(err.message || "Server error");
-      // } else {
-      //   setServerError("Server error");
-      // }
-      toast.push({ 
-        type: "error",
-        title: "Error",
-        message: "Could not create group. Please try again later."
-      });
-    } finally {
-      setSearching(false);
+      toast.success(`${trimmed} is ready. Add your first expense.`);
+      router.push(`/group/${group.id}`);
+    } catch (err) {
+      setServerError(errorMessage(err, "Could not create the group. Please try again."));
+      setSaving(false);
     }
   };
 
   return (
-    <ProtectedRoute>
-      <div className="max-w-2xl mx-auto p-6">
-        <div className="flex justify-between items-center mb-6">
-          <h1 className="text-2xl font-bold">Create Group</h1>
-        </div>
+    <div className="page max-w-2xl">
+      <Link
+        href="/groups"
+        className="mb-6 inline-flex items-center gap-1.5 text-sm font-medium text-muted transition-colors hover:text-fg"
+      >
+        <FiArrowLeft /> All groups
+      </Link>
+      <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">New group</h1>
+      <p className="mt-1.5 text-[15px] leading-6 text-muted">
+        Name it, add the people you split costs with, and you are set. You can add more people later.
+      </p>
 
-        {serverError && <p className="text-red-500 mb-3">{serverError}</p>}
+      <form onSubmit={submit} className="card mt-8 divide-y divide-line" noValidate>
+        <section className="p-5 sm:p-6">
+          <Input
+            label="Group name"
+            placeholder="Goa trip, Flat 302, Friday lunch"
+            maxLength={100}
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (nameError) setNameError(null);
+            }}
+            error={nameError ?? undefined}
+            autoFocus
+          />
+        </section>
 
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        <section className="space-y-4 p-5 sm:p-6">
           <div>
-            <label className="block text-sm font-medium mb-1">Group Name</label>
-            <input
-              {...register("name", { required: true })}
-              className="w-full border rounded p-2"
-              placeholder="e.g. Weekend Trip"
-            />
+            <h2 className="text-sm font-medium text-fg">People</h2>
+            <p className="mt-1 text-sm leading-6 text-muted">
+              Add people who already have an account by their email. For everyone else, create the group and
+              then share an invite link from it.
+            </p>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium mb-1">
-              Add members by email
-            </label>
-            <div className="flex gap-2">
-              <input
-                value={searchEmail}
-                onChange={(e) => setSearchEmail(e.target.value)}
-                placeholder="Search by email"
-                className="flex-1 border p-2 rounded"
-              />
-              <button
-                type="button"
-                onClick={handleSearch}
-                className="bg-blue-600 text-white px-4 py-2 rounded disabled:opacity-60"
-                disabled={searching}
-              >
-                {searching ? "Searching..." : "Search"}
-              </button>
-            </div>
+          <PersonSearch
+            excludeIds={excludeIds}
+            onAdd={(p) => setMembers((list) => [...list, p])}
+            addLabel="Add"
+          />
 
-            {foundUser && (
-              <div className="mt-2 p-2 border rounded flex justify-between items-center">
-                <div>
-                  <div className="font-medium">{foundUser.name}</div>
-                  <div className="text-sm text-gray-600">{foundUser.email}</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={addFoundUserToList}
-                  className="bg-green-600 text-white px-3 py-1 rounded"
-                >
-                  Add
-                </button>
+          <ul className="space-y-1">
+            <li className="flex items-center gap-3 rounded-xl px-2 py-2">
+              <Avatar name={user?.name} seed={user?.id} size="sm" />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium text-fg">{user?.name} (you)</div>
+                <div className="text-xs text-muted">Added automatically</div>
               </div>
-            )}
-          </div>
-          <label className="block text-sm font-medium mb-1">
-            Members to add
-          </label>
-          {fields.length === 0 ? (
-            <div>
-              <p className="text-xs text-gray-500">
-                Add members using search above.
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {fields.map((field, idx) => (
-                <div
-                  key={field.id}
-                  className="relative bg-gray-100 px-4 py-2 rounded-full flex items-center pr-10 gap-1"
+            </li>
+            <AnimatePresence initial={false}>
+              {members.map((m) => (
+                <motion.li
+                  key={m.id}
+                  layout
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: "auto" }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.25 }}
+                  className="overflow-hidden"
                 >
-                  <span className="font-medium">{field.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => remove(idx)}
-                    className="absolute right-1 top-1/2 -translate-y-1/2 text-red-600 hover:text-red-800 p-1"
-                    aria-label={`Remove ${field.name}`}
-                  >
-                    <FiTrash2 size={16} />
-                  </button>
-                </div>
+                  <div className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-surface-2">
+                    <Avatar name={m.name} seed={m.id} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-fg">{m.name}</div>
+                      <div className="truncate text-xs text-muted">{m.email}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMembers((list) => list.filter((x) => x.id !== m.id))}
+                      aria-label={`Remove ${m.name}`}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-neg-soft hover:text-neg"
+                    >
+                      <FiX />
+                    </button>
+                  </div>
+                </motion.li>
               ))}
-            </div>
-          )}
-          <p className="text-xs text-gray-900 mt-2">
-            Note: the group creator (you) will be added automatically.
+            </AnimatePresence>
+          </ul>
+          <p className="text-xs text-subtle">
+            {members.length + 1} of {SITE.maxGroupMembers} people
           </p>
-          <div>
-            <button
-              type="submit"
-              className="bg-green-600 text-white px-6 py-2 rounded hover:bg-green-700"
-            >
-              Create Group
-            </button>
-          </div>
-        </form>
-      </div>
-    </ProtectedRoute>
+        </section>
+
+        <section className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="flex-1">{serverError && <Notice tone="error">{serverError}</Notice>}</div>
+          <Button type="submit" size="lg" loading={saving} className="w-full sm:w-auto">
+            {saving ? "Creating" : "Create group"}
+          </Button>
+        </section>
+      </form>
+    </div>
   );
 }

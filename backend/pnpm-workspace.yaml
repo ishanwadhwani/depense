@@ -1,0 +1,9 @@
+onlyBuiltDependencies:
+  - '@prisma/client'
+  - '@prisma/engines'
+  - prisma
+
+# Newer express typings type req.params values as string | string[],
+# which the route code isn't written for yet. Types only, no runtime effect.
+overrides:
+  '@types/express-serve-static-core': 5.0.7
