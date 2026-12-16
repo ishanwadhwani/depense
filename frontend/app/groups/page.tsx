@@ -110,7 +110,7 @@ function GroupsView() {
             </ButtonLink>
           }
         >
-          Make a group for a trip, a flat or anything you split, then add friends by the email they signed up with.
+          Make a group for a trip, a flat or anything you split, then send friends an invite link.
         </EmptyState>
       ) : (
         <motion.ul

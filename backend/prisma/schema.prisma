@@ -31,6 +31,21 @@ model Group {
   name    String
   members GroupMember[]
   expenses Expense[]
+  invite  GroupInvite?
+}
+
+/// A shareable link that lets people join a group. One active link per group:
+/// making a new one replaces the old, and deleting it turns the link off.
+model GroupInvite {
+  id          String   @id @default(cuid())
+  /// Random, unguessable part of the link (/join/<token>).
+  token       String   @unique
+  groupId     String   @unique
+  group       Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  /// Member who made the link (kept for reference only).
+  createdById String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
 }
 
 model GroupMember {

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
-import { FiLogOut, FiTrash2, FiX } from "react-icons/fi";
+import { FiLink, FiLogOut, FiTrash2, FiX } from "react-icons/fi";
 
 import Modal from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
@@ -27,17 +27,19 @@ type Props = {
   meId: string;
   /** Something changed: reload the group. */
   onChanged: () => void;
+  /** Open the invite link window instead. */
+  onInvite?: () => void;
 };
 
-export default function ManageGroupModal({ open, onClose, group, balances, meId, onChanged }: Props) {
+export default function ManageGroupModal({ open, onClose, group, balances, meId, onChanged, onInvite }: Props) {
   return (
     <Modal open={open} onClose={onClose} title="Manage group" description={group.name} size="md">
-      <ManageBody group={group} balances={balances} meId={meId} onChanged={onChanged} onClose={onClose} />
+      <ManageBody group={group} balances={balances} meId={meId} onChanged={onChanged} onClose={onClose} onInvite={onInvite} />
     </Modal>
   );
 }
 
-function ManageBody({ group, balances, meId, onChanged, onClose }: Omit<Props, "open">) {
+function ManageBody({ group, balances, meId, onChanged, onClose, onInvite }: Omit<Props, "open">) {
   const router = useRouter();
   const confirm = useConfirm();
   const toast = useToast();
@@ -219,13 +221,21 @@ function ManageBody({ group, balances, meId, onChanged, onClose }: Omit<Props, "
           </AnimatePresence>
         </ul>
         {memberError && <Notice tone="error" className="mb-3">{memberError}</Notice>}
-        <p className="mb-2 text-sm text-muted">Add someone by the email they signed up with.</p>
+        <p className="mb-2 text-sm text-muted">Add someone who already has an account by their email.</p>
         <PersonSearch
           excludeIds={group.members.map((m) => m.userId)}
           onAdd={addMember}
           addLabel="Add to group"
           busy={adding}
         />
+        {onInvite && (
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-surface-2 px-3.5 py-3">
+            <p className="text-sm text-muted">Friend not on Depense yet?</p>
+            <Button variant="soft" size="sm" icon={<FiLink />} onClick={onInvite}>
+              Share an invite link
+            </Button>
+          </div>
+        )}
       </section>
 
       <section className="space-y-3 rounded-2xl border border-line p-4">

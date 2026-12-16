@@ -117,6 +117,7 @@ export async function deleteGroupCompletely(prisma: DB, groupId: string) {
     prisma.expenseShare.deleteMany({ where: { expense: { groupId } } }),
     prisma.expense.deleteMany({ where: { groupId } }),
     prisma.groupMember.deleteMany({ where: { groupId } }),
+    prisma.groupInvite.deleteMany({ where: { groupId } }),
     prisma.group.deleteMany({ where: { id: groupId } }),
   ]);
 }

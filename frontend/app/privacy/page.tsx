@@ -21,7 +21,8 @@ export default function PrivacyPage() {
       <p>
         Members of a group can see that group&#39;s expenses, payments and balances, and the names and email
         addresses of the other members. Anyone with a Depense account who knows your exact email address can find
-        your name in order to add you to a group. Nobody else can see your data.
+        your name in order to add you to a group. Anyone who has a group&#39;s invite link can see the group&#39;s name
+        and how many people are in it, but nothing else until they join. Nobody else can see your data.
       </p>
 
       <h2>Cookies and local storage</h2>

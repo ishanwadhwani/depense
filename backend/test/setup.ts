@@ -8,7 +8,7 @@ const { prisma } = await import("../src/lib/prisma");
 
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "ExpenseShare", "Expense", "GroupMember", "Group", "User" CASCADE'
+    'TRUNCATE "GroupInvite", "ExpenseShare", "Expense", "GroupMember", "Group", "User" CASCADE'
   );
 });
 

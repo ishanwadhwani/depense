@@ -17,6 +17,7 @@ import {
   deleteGroupCompletely,
   formatRupees,
 } from "../lib/groups";
+import { inviteExpiry, inviteView, isExpired, newInviteToken } from "../lib/invites";
 
 const router = Router();
 
@@ -379,6 +380,59 @@ router.post("/:groupId/members", authMiddleware, async (req: AuthRequest, res) =
   } catch (err) {
     console.error("POST group member error:", err);
     return res.status(500).json({ error: "Failed to add member" });
+  }
+});
+
+/* ------------------------------ Invite link ------------------------------ */
+
+// The group's current link, or null when there is none (or it has expired).
+router.get("/:groupId/invite", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    const invite = await prisma.groupInvite.findUnique({ where: { groupId } });
+    return res.json({ invite: invite && !isExpired(invite) ? inviteView(invite) : null });
+  } catch (err) {
+    console.error("GET group invite error:", err);
+    return res.status(500).json({ error: "Failed to load the invite link" });
+  }
+});
+
+// Make a link. If one exists it is replaced, so the old link stops working.
+router.post("/:groupId/invite", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    const userId = req.user!.userId;
+    if (!(await isGroupMember(prisma, groupId, userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    const data = { token: newInviteToken(), expiresAt: inviteExpiry(), createdById: userId, createdAt: new Date() };
+    const invite = await prisma.groupInvite.upsert({
+      where: { groupId },
+      create: { groupId, ...data },
+      update: data,
+    });
+    return res.status(201).json({ invite: inviteView(invite) });
+  } catch (err) {
+    console.error("POST group invite error:", err);
+    return res.status(500).json({ error: "Failed to make an invite link" });
+  }
+});
+
+// Turn the link off.
+router.delete("/:groupId/invite", authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { groupId } = req.params;
+    if (!(await isGroupMember(prisma, groupId, req.user!.userId))) {
+      return res.status(404).json({ error: "Group not found" });
+    }
+    await prisma.groupInvite.deleteMany({ where: { groupId } });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("DELETE group invite error:", err);
+    return res.status(500).json({ error: "Failed to turn off the invite link" });
   }
 });
 

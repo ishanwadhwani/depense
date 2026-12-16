@@ -108,3 +108,20 @@ export type FormValuesCreateGroup = {
   name: string;
   members: MemberField[];
 };
+
+export type GroupInvite = {
+  token: string;
+  expiresAt: string;
+  createdAt: string;
+};
+
+export type InvitePreview = {
+  group: { name: string; memberCount: number };
+  expiresAt: string;
+  full: boolean;
+};
+
+export type JoinResult = {
+  groupId: string;
+  joined: boolean;
+};

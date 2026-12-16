@@ -93,8 +93,8 @@ function CreateGroupForm() {
           <div>
             <h2 className="text-sm font-medium text-fg">People</h2>
             <p className="mt-1 text-sm leading-6 text-muted">
-              Search by the email they used to sign up. Only people with a Depense account can be added, so ask
-              friends to sign up first.
+              Add people who already have an account by their email. For everyone else, create the group and
+              then share an invite link from it.
             </p>
           </div>
 

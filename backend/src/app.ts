@@ -7,6 +7,7 @@ import groupRoutes from "./routes/group";
 import userRoutes from "./routes/user";
 import personalExpensesRouter from "./routes/personalExpenses";
 import profileRouter from "./routes/profile";
+import invitesRouter from "./routes/invites";
 import { originCheck, requireProxy } from "./lib/security";
 
 // Frontend origin(s) allowed to call this API, comma-separated.
@@ -50,6 +51,7 @@ app.use("/groups", groupRoutes);
 app.use("/users", userRoutes);
 app.use("/personal-expenses", personalExpensesRouter);
 app.use("/profile", profileRouter);
+app.use("/invites", invitesRouter);
 
 app.get("/", (req,res) => {
     res.send("Expense Tracker API is running");

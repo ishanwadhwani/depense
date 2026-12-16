@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import clsx from "clsx";
-import { FiArrowLeft, FiCheckSquare, FiList, FiPieChart, FiPlus, FiSettings, FiUsers } from "react-icons/fi";
+import { FiArrowLeft, FiCheckSquare, FiList, FiPieChart, FiPlus, FiSettings, FiUserPlus, FiUsers } from "react-icons/fi";
 
 import ProtectedRoute from "@/components/ProtectedRoute";
 import { useAuth } from "@/context/AuthContext";
@@ -21,6 +21,7 @@ import ExpenseFormModal from "@/components/expenses/ExpenseFormModal";
 import BalancesPanel from "@/components/groups/BalancesPanel";
 import SettleUpPanel from "@/components/groups/SettleUpPanel";
 import ManageGroupModal from "@/components/groups/ManageGroupModal";
+import InviteModal from "@/components/groups/InviteModal";
 import { ApiError, api, errorMessage, isAbort } from "@/utils/api";
 import { balanceText, formatINR, sumAmounts, toneOf } from "@/utils/money";
 import { useStoredBoolean } from "@/utils/hooks";
@@ -62,6 +63,7 @@ function GroupView() {
     setFormOpen(true);
   };
   const [managing, setManaging] = useState(false);
+  const [inviting, setInviting] = useState(false);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -203,6 +205,9 @@ function GroupView() {
           </div>
         </div>
         <div className="flex gap-2">
+          <Button variant="secondary" icon={<FiUserPlus />} onClick={() => setInviting(true)}>
+            Invite
+          </Button>
           <Button variant="secondary" icon={<FiSettings />} onClick={() => setManaging(true)}>
             Manage
           </Button>
@@ -261,6 +266,28 @@ function GroupView() {
           </Button>
         )}
       </motion.section>
+
+      {group.members.length === 1 && (
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, ease: EASE_OUT, delay: 0.1 }}
+          className="mt-4 flex flex-col gap-4 rounded-2xl border border-dashed border-line-strong p-5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand">
+              <FiUsers aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-fg">It is just you here so far</h2>
+              <p className="mt-0.5 text-sm text-muted">Send friends a link. They can join in a few taps, even without an account yet.</p>
+            </div>
+          </div>
+          <Button icon={<FiUserPlus />} onClick={() => setInviting(true)} className="shrink-0">
+            Invite friends
+          </Button>
+        </motion.section>
+      )}
 
       {/* Tabs */}
       <div className="mt-8">
@@ -360,9 +387,15 @@ function GroupView() {
         }}
       />
 
+      <InviteModal open={inviting} onClose={() => setInviting(false)} groupId={group.id} groupName={group.name} />
+
       <ManageGroupModal
         open={managing}
         onClose={() => setManaging(false)}
+        onInvite={() => {
+          setManaging(false);
+          setInviting(true);
+        }}
         group={group}
         balances={money.balances}
         meId={meId}

@@ -38,7 +38,7 @@ const STEPS = [
   {
     icon: FiUsers,
     title: "Make a group",
-    body: "Name it after the trip, the flat or the team. Add people by the email they signed up with.",
+    body: "Name it after the trip, the flat or the team, then send friends an invite link on WhatsApp or anywhere else.",
   },
   {
     icon: FiDivide,
@@ -206,7 +206,7 @@ const FAQS = [
   },
   {
     q: "How do I add someone to a group?",
-    a: "Search for them by the email they used to sign up. They need a Depense account first, so ask them to sign up, then add them. You can add people when you create a group or later from Manage group.",
+    a: "Open the group and tap Invite to get a link. Send it on WhatsApp, by text or as a QR code. Your friend signs up or logs in and joins with one tap. Links stop working after 7 days, and you can turn one off at any time. People who already have an account can also be added by their email.",
   },
   {
     q: "Does Depense move money?",

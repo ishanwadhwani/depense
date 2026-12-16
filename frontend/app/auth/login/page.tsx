@@ -13,6 +13,7 @@ import Input from "@/components/ui/Input";
 import Button from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Misc";
 import { safeNext } from "@/components/ProtectedRoute";
+import { isJoinPath } from "@/utils/invites";
 import { api, errorMessage } from "@/utils/api";
 import type { User } from "@/utils/types";
 
@@ -62,7 +63,11 @@ function LoginForm() {
   return (
     <AuthShell
       title="Welcome back"
-      subtitle="Log in to see your groups and balances."
+      subtitle={
+        isJoinPath(next)
+          ? "Log in, then you can join the group you were invited to."
+          : "Log in to see your groups and balances."
+      }
       footer={
         <>
           New to Depense?{" "}

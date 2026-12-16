@@ -13,6 +13,7 @@ import Input from "@/components/ui/Input";
 import Button from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Misc";
 import { safeNext } from "@/components/ProtectedRoute";
+import { isJoinPath } from "@/utils/invites";
 import { api, errorMessage } from "@/utils/api";
 import type { User } from "@/utils/types";
 
@@ -53,7 +54,9 @@ function SignupForm() {
         name: data.name.trim(),
       });
       await login(result.user);
-      toast.success("Your account is ready. Start by creating a group.");
+      toast.success(
+        isJoinPath(next) ? "Your account is ready." : "Your account is ready. Start by creating a group."
+      );
       router.replace(next);
     } catch (err) {
       setServerError(errorMessage(err, "Could not create your account. Please try again."));
@@ -63,7 +66,11 @@ function SignupForm() {
   return (
     <AuthShell
       title="Create your account"
-      subtitle="Free while Depense is in beta. No card needed."
+      subtitle={
+        isJoinPath(next)
+          ? "Create your account, then you can join the group you were invited to."
+          : "Free while Depense is in beta. No card needed."
+      }
       footer={
         <>
           Already have an account?{" "}
